@@ -4,7 +4,14 @@
 from qgis.PyQt.QtCore import pyqtSignal, Qt
 from qgis.PyQt.QtGui import QColor
 from qgis.gui import QgsMapTool, QgsRubberBand
-from qgis.core import QgsRectangle, QgsPointXY, QgsWkbTypes
+from qgis.core import Qgis, QgsRectangle, QgsPointXY, QgsWkbTypes
+
+# Тип геометрии рамки: в QGIS 3.30+ и QGIS 4 — Qgis.GeometryType,
+# в более старых версиях — QgsWkbTypes.GeometryType
+if hasattr(Qgis, "GeometryType"):
+    POLYGON_GEOM = Qgis.GeometryType.Polygon
+else:
+    POLYGON_GEOM = QgsWkbTypes.GeometryType.PolygonGeometry
 
 
 class RectangleMapTool(QgsMapTool):
@@ -16,11 +23,11 @@ class RectangleMapTool(QgsMapTool):
         super().__init__(canvas)
         self.canvas = canvas
         self.start_point = None
-        self.rubber = QgsRubberBand(canvas, QgsWkbTypes.PolygonGeometry)
+        self.rubber = QgsRubberBand(canvas, POLYGON_GEOM)
         self.rubber.setColor(QColor(227, 26, 28, 60))
         self.rubber.setStrokeColor(QColor(227, 26, 28))
         self.rubber.setWidth(2)
-        self.setCursor(Qt.CrossCursor)
+        self.setCursor(Qt.CursorShape.CrossCursor)
 
     def canvasPressEvent(self, e):
         self.start_point = self.toMapCoordinates(e.pos())
@@ -41,7 +48,7 @@ class RectangleMapTool(QgsMapTool):
             self.rectangleCreated.emit(rect)
 
     def _draw(self, p1, p2):
-        self.rubber.reset(QgsWkbTypes.PolygonGeometry)
+        self.rubber.reset(POLYGON_GEOM)
         pts = [QgsPointXY(p1.x(), p1.y()),
                QgsPointXY(p2.x(), p1.y()),
                QgsPointXY(p2.x(), p2.y()),
@@ -51,7 +58,7 @@ class RectangleMapTool(QgsMapTool):
         self.rubber.show()
 
     def clear(self):
-        self.rubber.reset(QgsWkbTypes.PolygonGeometry)
+        self.rubber.reset(POLYGON_GEOM)
 
     def deactivate(self):
         super().deactivate()
@@ -69,7 +76,7 @@ class ColorPickTool(QgsMapTool):
     def __init__(self, canvas):
         super().__init__(canvas)
         self.canvas = canvas
-        self.setCursor(Qt.CrossCursor)
+        self.setCursor(Qt.CursorShape.CrossCursor)
 
     def canvasReleaseEvent(self, e):
         self.pointPicked.emit(self.toMapCoordinates(e.pos()))

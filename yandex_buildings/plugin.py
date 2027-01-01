@@ -5,7 +5,11 @@ import os
 import re
 
 from qgis.PyQt.QtGui import QIcon
-from qgis.PyQt.QtWidgets import QAction, QMessageBox
+from qgis.PyQt.QtWidgets import QMessageBox
+try:  # Qt6 (QGIS 4): QAction находится в QtGui
+    from qgis.PyQt.QtGui import QAction
+except ImportError:  # Qt5 (QGIS 3)
+    from qgis.PyQt.QtWidgets import QAction
 from qgis.core import (
     QgsApplication, QgsCoordinateReferenceSystem, QgsCoordinateTransform,
     QgsProject, QgsVectorLayer, Qgis,
@@ -122,7 +126,7 @@ class YandexBuildingsPlugin:
         self.dialog.showMinimized()
         canvas.setMapTool(self.pick_tool)
         self.iface.messageBar().pushMessage(
-            tr("pick_title"), tr("pick_hint"), level=Qgis.Info, duration=4)
+            tr("pick_title"), tr("pick_hint"), level=Qgis.MessageLevel.Info, duration=4)
 
     def on_point_picked(self, point):
         """Клик пипетки: скачиваем тайл в этой точке и берем цвет
@@ -156,7 +160,7 @@ class YandexBuildingsPlugin:
         tx, ty = int(xg // 256), int(yg // 256)
         px, py = int(xg % 256), int(yg % 256)
 
-        QApplication.setOverrideCursor(Qt.WaitCursor)
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             data = _fetch_tile(tx, ty, zoom)
             rgb = core.tile_pixel_color(data, px, py) if data else None
@@ -165,12 +169,12 @@ class YandexBuildingsPlugin:
 
         if rgb is None:
             self.iface.messageBar().pushMessage(
-                tr("pick_title"), tr("pick_no_tile"), level=Qgis.Warning,
+                tr("pick_title"), tr("pick_no_tile"), level=Qgis.MessageLevel.Warning,
                 duration=5)
             return
         if all(abs(rgb[i] - c) <= 3 for i, c in enumerate((252, 252, 247))):
             self.iface.messageBar().pushMessage(
-                tr("pick_title"), tr("pick_bg", rgb=rgb), level=Qgis.Warning,
+                tr("pick_title"), tr("pick_bg", rgb=rgb), level=Qgis.MessageLevel.Warning,
                 duration=6)
             return
         self.dialog.apply_picked_color(row, rgb)
@@ -235,14 +239,14 @@ class YandexBuildingsPlugin:
                 d, tr("limit_title"),
                 tr("limit_text", zoom=zoom, tiles=tiles, limit=limit,
                    mb=mask_mb),
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-            if res != QMessageBox.Yes:
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+            if res != QMessageBox.StandardButton.Yes:
                 return
         elif tiles > CONFIRM_TILES:
             res = QMessageBox.question(
                 d, tr("big_title"), tr("big_text", tiles=tiles, mb=mask_mb),
-                QMessageBox.Yes | QMessageBox.No)
-            if res != QMessageBox.Yes:
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+            if res != QMessageBox.StandardButton.Yes:
                 return
 
         base_path = d.get_output_path()
@@ -261,6 +265,15 @@ class YandexBuildingsPlugin:
         min_area_px = int(d.min_area_spin.value() / (mpp * mpp))
         min_width_px = d.min_width_spin.value() / mpp
         eps_cap_px = max(3.0, 0.8 / mpp)   # допуск упрощения ~0.8 м
+        slit_px = max(4.0, 1.5 / mpp)      # узкие щели до ~1.5 м заполняются
+        terrace_px = 6.0 / mpp             # уступы ступенчатых зданий до 6 м
+        # щели и шипы до ~0,5 м (дорожки под крышей, строки подписей)
+        # сглаживаются у каждого здания отдельно; размер ядра нечетный
+        smooth_px = max(3, int(round(0.5 / mpp))) | 1
+        # основной результат — фундаменты по категориям (out_path);
+        # крыши в объеме, как на карте, — по желанию, одним слоем
+        roofs_path = (f"{root}_roofs{ext}"
+                      if d.roofs_check.isChecked() else None)
 
         self.task = ExtractBuildingsTask(
             d.bbox, zoom, classes, min_area_px,
@@ -270,7 +283,13 @@ class YandexBuildingsPlugin:
             min_width=min_width_px,
             offset=(float(d.offset_x_spin.value()),
                     float(d.offset_y_spin.value())),
-            eps_cap=eps_cap_px)
+            eps_cap=eps_cap_px,
+            slit_px=slit_px,
+            workers=d.workers_spin.value(),
+            edge_px=d.edge_spin.value(),
+            roofs_path=roofs_path,
+            terrace_px=terrace_px,
+            smooth_px=smooth_px)
         self.task.progressChanged.connect(
             lambda: d.progress.setValue(int(self.task.progress())))
         self.task.taskCompleted.connect(self.on_task_completed)
@@ -311,8 +330,29 @@ class YandexBuildingsPlugin:
         d.progress.setValue(100)
 
         crs = QgsCoordinateReferenceSystem("EPSG:3395")
+        project = QgsProject.instance()
         parts = []
         all_valid = True
+        group = None
+
+        def add(layer, symbol):
+            """Стиль и добавление слоя в общую группу результата."""
+            nonlocal group
+            if layer.crs() != crs:
+                layer.setCrs(crs)
+            renderer = layer.renderer()
+            if renderer is not None:
+                renderer.setSymbol(symbol)
+            else:
+                layer.setRenderer(QgsSingleSymbolRenderer(symbol))
+            layer.triggerRepaint()
+            if group is None:
+                group = project.layerTreeRoot().insertGroup(
+                    0, tr("group_name"))
+            project.addMapLayer(layer, False)
+            group.addLayer(layer)
+
+        # основные слои: фундаменты (здания на земле) по категориям
         for cls in task.classes:
             name = cls["name"]
             n_found = task.n_features.get(name, 0)
@@ -324,20 +364,22 @@ class YandexBuildingsPlugin:
             if not layer.isValid():
                 all_valid = False
                 continue
-            if layer.crs() != crs:
-                layer.setCrs(crs)
             fill, outline = self._class_colors(cls.get("key"),
                                                cls.get("ranges"))
-            symbol = QgsFillSymbol.createSimple({
+            add(layer, QgsFillSymbol.createSimple({
                 "color": fill, "outline_color": outline,
-                "outline_width": "0.3"})
-            renderer = layer.renderer()
-            if renderer is not None:
-                renderer.setSymbol(symbol)
+                "outline_width": "0.3"}))
+
+        # побочный слой: крыши, как их рисует Яндекс (подняты в объеме) —
+        # контур без заливки, в самом низу группы, его можно выключить
+        if task.roofs_path and task.n_roofs:
+            rlayer = QgsVectorLayer(task.roofs_path, tr("roof_layer"), "ogr")
+            if rlayer.isValid():
+                add(rlayer, QgsFillSymbol.createSimple({
+                    "color": "0,0,0,0", "outline_color": "#5a5a5a",
+                    "outline_width": "0.3", "outline_style": "dash"}))
             else:
-                layer.setRenderer(QgsSingleSymbolRenderer(symbol))
-            layer.triggerRepaint()
-            QgsProject.instance().addMapLayer(layer)
+                all_valid = False
 
         msg = tr("result_found", parts=", ".join(parts))
         if task.n_failed:
@@ -347,15 +389,23 @@ class YandexBuildingsPlugin:
         d.status_label.setText(msg)
         self.iface.messageBar().pushMessage(
             tr("msgbar_title"), msg,
-            level=Qgis.Success if all_valid else Qgis.Warning, duration=7)
+            level=Qgis.MessageLevel.Success if all_valid else Qgis.MessageLevel.Warning, duration=7)
         self.task = None
 
     def on_task_failed(self):
         d = self.dialog
         task = self.task
         d.set_running(False)
-        err = task.error if task and task.error else tr("task_failed")
-        d.status_label.setText(err)
-        self.iface.messageBar().pushMessage(
-            tr("msgbar_title"), err, level=Qgis.Warning, duration=7)
+        d.progress.setValue(0)
+        if task is not None and task.isCanceled() and not task.error:
+            d.status_label.setText(tr("status_cancelled"))
+            self.iface.messageBar().pushMessage(
+                tr("msgbar_title"), tr("status_cancelled"),
+                level=Qgis.MessageLevel.Info, duration=4)
+        else:
+            err = task.error if task and task.error else tr("task_failed")
+            d.status_label.setText(err)
+            self.iface.messageBar().pushMessage(
+                tr("msgbar_title"), err, level=Qgis.MessageLevel.Warning,
+                duration=7)
         self.task = None

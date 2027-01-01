@@ -1,9 +1,11 @@
 [general]
 name=Yandex Buildings Extractor
-qgisMinimumVersion=3.16
-description=Extracts building footprints from Yandex Maps tiles by color / Извлечение контуров зданий с карты Яндекса по цвету тайлов
-about=Downloads Yandex Maps tiles for an area drawn on the map, detects buildings by fill color, vectorizes them and adds each building type to the project as a separate GeoJSON layer (EPSG:3395). Custom categories with an eyedropper, Russian and English interface. Requires opencv-python-headless (install via OSGeo4W Shell: pip install opencv-python-headless). / Скачивает тайлы карты Яндекса для нарисованной области, выделяет здания по цвету, векторизует и добавляет каждый тип зданий отдельным слоем GeoJSON (EPSG:3395). Свои категории с пипеткой, интерфейс на русском и английском. Требуется opencv-python-headless (установка в OSGeo4W Shell: pip install opencv-python-headless).
-version=1.17.2
+qgisMinimumVersion=3.18
+supportsQt6=True
+plugin_dependencies=qpip
+description=Extracts building footprints (on the ground, not raised 3D roofs) from Yandex Maps tiles / Контуры зданий на земле (фундаменты) с карты Яндекса
+about=Downloads Yandex Maps tiles for an area drawn on the map, detects buildings by fill color and vectorizes them. Yandex draws buildings in 3D with raised roofs, so the main result is building footprints on the ground: each roof is lowered by the height of its visible wall, with a fallback to the flat zoom-16 map. Each building type is added as a separate layer (EPSG:3395); an optional extra layer keeps the roofs as drawn on the map. Custom categories with an eyedropper, Russian and English interface. Requires opencv-python-headless: it is installed automatically by the QPIP plugin, which QGIS offers to install together with this plugin. / Скачивает тайлы карты Яндекса для нарисованной области, выделяет здания по цвету и векторизует их. Яндекс рисует здания в объеме с поднятыми крышами, поэтому основной результат — фундаменты, здания на земле: каждая крыша опускается на высоту видимой стены, а если стены не видно — по плоской карте зума 16. Каждый тип зданий добавляется отдельным слоем (EPSG:3395); по желанию — еще слой крыш, как на карте. Свои категории с пипеткой, интерфейс на русском и английском. Требуется opencv-python-headless: его автоматически ставит модуль QPIP, который QGIS предложит установить вместе с этим модулем.
+version=2.3.0
 author=Dan
 email=petudan@gmail.com
 icon=icon.png
